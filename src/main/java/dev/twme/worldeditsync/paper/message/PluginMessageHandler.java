@@ -70,6 +70,13 @@ public class PluginMessageHandler implements PluginMessageListener {
     public void onPluginMessageReceived(String channel, Player player, byte[] data) {
         if (!Constants.CHANNEL.equals(channel)) return;
 
+        if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+            UUID playerId = player.getUniqueId();
+            clipboardManager.removePlayer(playerId);
+            removePlayer(playerId);
+            return;
+        }
+
         int messageLength = data == null ? -1 : data.length;
         if (!inboundMessageLimiter.tryAcquire(player.getUniqueId(), messageLength)) {
             warnInvalidMessage(player, "Rejected rate-limited protocol message");
@@ -366,6 +373,12 @@ public class PluginMessageHandler implements PluginMessageListener {
                                           Clipboard clipboard, String remoteHash,
                                           String localHash) {
         UUID playerId = player.getUniqueId();
+        if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+            clipboardManager.removePlayer(playerId);
+            cancelDownloadProgress(sessionId);
+            actionBarProgress.removePlayer(playerId);
+            return;
+        }
         if (!player.isOnline()
                 || clipboardManager.getState(playerId) != SyncState.DOWNLOADING
                 || !sessionId.equals(clipboardManager.getActiveSessionId(playerId))) {

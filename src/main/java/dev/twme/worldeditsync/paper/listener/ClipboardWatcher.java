@@ -10,8 +10,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import com.sk89q.worldedit.extent.clipboard.Clipboard;
 
-import dev.twme.worldeditsync.common.model.SyncState;
+import dev.twme.worldeditsync.common.Constants;
 import dev.twme.worldeditsync.common.config.TransferConfig;
+import dev.twme.worldeditsync.common.model.SyncState;
 import dev.twme.worldeditsync.common.util.HashUtil;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
@@ -89,7 +90,7 @@ public class ClipboardWatcher {
         UUID playerId = player.getUniqueId();
         if (!running.get()
                 || !player.isOnline()
-                || !player.hasPermission("worldeditsync.sync")
+                || !player.hasPermission(Constants.SYNC_PERMISSION)
                 || !clipboardManager.isTracked(playerId)) {
             return;
         }

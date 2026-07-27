@@ -166,7 +166,14 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
                 ProtocolCodec.encodeUploadBegin(sessionId, payload.length, totalChunks, hash));
         try {
             Object beginTask = SchedulerUtil.runOnEntityThread(plugin, player, () -> {
-                if (player.isOnline() && sessionId.equals(clipboardManager.getActiveSessionId(playerId))) {
+                if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+                    failUpload(pendingUpload, sessionId);
+                    clipboardManager.removePlayer(playerId);
+                    actionBarProgress.removePlayer(playerId);
+                    return;
+                }
+                if (player.isOnline()
+                        && sessionId.equals(clipboardManager.getActiveSessionId(playerId))) {
                     player.sendPluginMessage(plugin, Constants.CHANNEL, beginMsg);
                 }
             });
@@ -190,6 +197,14 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
     public void onUploadReady(Player player, String sessionId) {
         UUID playerId = player.getUniqueId();
         PendingUpload upload = pendingUploads.get(sessionId);
+        if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+            if (upload != null && upload.playerId.equals(playerId)) {
+                failUpload(upload, sessionId);
+            }
+            clipboardManager.removePlayer(playerId);
+            actionBarProgress.removePlayer(playerId);
+            return;
+        }
         if (upload == null
                 || !upload.playerId.equals(playerId)
                 || !sessionId.equals(clipboardManager.getActiveSessionId(playerId))
@@ -215,6 +230,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
     private void pumpUpload(Player player, String sessionId, PendingUpload upload) {
         if (!running.get()
                 || !player.isOnline()
+                || !player.hasPermission(Constants.SYNC_PERMISSION)
                 || !sessionId.equals(clipboardManager.getActiveSessionId(upload.playerId))) {
             failUpload(upload, sessionId);
             return;
@@ -361,6 +377,11 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
             return;
         }
         UUID playerId = player.getUniqueId();
+        if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+            clipboardManager.removePlayer(playerId);
+            actionBarProgress.removePlayer(playerId);
+            return;
+        }
         String requestId = UUID.randomUUID().toString();
         clipboardManager.initPlayer(playerId);
         clipboardManager.setActiveSessionId(playerId, requestId);
@@ -373,6 +394,11 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         }
         SchedulerUtil.runOnEntityThread(plugin, player, () -> {
             UUID playerId = player.getUniqueId();
+            if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
+                clipboardManager.removePlayer(playerId);
+                actionBarProgress.removePlayer(playerId);
+                return;
+            }
             if (!player.isOnline()
                     || clipboardManager.getState(playerId) != SyncState.PENDING_SYNC
                     || !requestId.equals(clipboardManager.getActiveSessionId(playerId))) {

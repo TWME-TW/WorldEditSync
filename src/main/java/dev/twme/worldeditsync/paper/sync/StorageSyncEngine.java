@@ -13,14 +13,15 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import com.sk89q.worldedit.extent.clipboard.Clipboard;
 
+import dev.twme.worldeditsync.common.Constants;
 import dev.twme.worldeditsync.common.config.TransferConfig;
 import dev.twme.worldeditsync.common.model.SyncState;
 import dev.twme.worldeditsync.common.protocol.ProtocolValidation;
 import dev.twme.worldeditsync.common.util.HashUtil;
-import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
-import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
 import dev.twme.worldeditsync.common.storage.ClipboardStorage;
 import dev.twme.worldeditsync.common.storage.StoredClipboard;
+import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
+import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress.Operation;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress.ProgressHandle;
@@ -310,7 +311,7 @@ public class StorageSyncEngine implements SyncEngine {
     private void inspectPlayer(Player player) {
         UUID playerId = player.getUniqueId();
         if (!running.get() || !ready.get()
-                || !player.isOnline() || !player.hasPermission("worldeditsync.sync")) {
+                || !player.isOnline() || !player.hasPermission(Constants.SYNC_PERMISSION)) {
             return;
         }
         if (!clipboardManager.isTracked(playerId)) {

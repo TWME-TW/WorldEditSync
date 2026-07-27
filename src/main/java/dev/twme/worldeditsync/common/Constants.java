@@ -6,6 +6,7 @@ public final class Constants {
     }
 
     public static final String CHANNEL = "worldeditsync:main";
+    public static final String SYNC_PERMISSION = "worldeditsync.sync";
 
     public static final byte PROTOCOL_VERSION = 3;
 

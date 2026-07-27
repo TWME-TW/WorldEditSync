@@ -33,4 +33,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: WorldEditSync
-          path: target/*.jar
+          path: target/WorldEditSync-*.jar
+          if-no-files-found: error
