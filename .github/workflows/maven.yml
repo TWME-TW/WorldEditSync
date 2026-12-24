@@ -35,3 +35,65 @@ jobs:
           name: WorldEditSync
           path: target/WorldEditSync-*.jar
           if-no-files-found: error
+
+  storage:
+    runs-on: ubuntu-latest
+    env:
+      MAVEN_ARGS: -B --no-transfer-progress
+    services:
+      redis:
+        image: redis:8
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 20
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+          MARIADB_DATABASE: worldeditsync
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: worldeditsync
+        ports: ['3307:3306']
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest" --health-interval 5s --health-retries 30
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: worldeditsync
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready" --health-interval 5s --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+      - name: Redis
+        run: >-
+          mvn test -Dtest=RedisClipboardStorageIntegrationTest
+          -Dworldeditsync.test.redis.url=redis://localhost:6379
+      - name: MariaDB
+        run: >-
+          mvn test -Dtest=JdbcClipboardStorageIntegrationTest
+          -Dworldeditsync.test.jdbc.type=mariadb
+          -Dworldeditsync.test.jdbc.url=jdbc:mariadb://localhost:3306/worldeditsync
+          -Dworldeditsync.test.jdbc.username=root -Dworldeditsync.test.jdbc.password=test
+      - name: MySQL
+        run: >-
+          mvn test -Dtest=JdbcClipboardStorageIntegrationTest
+          -Dworldeditsync.test.jdbc.type=mysql
+          -Dworldeditsync.test.jdbc.url=jdbc:mysql://localhost:3307/worldeditsync
+          -Dworldeditsync.test.jdbc.username=root -Dworldeditsync.test.jdbc.password=test
+      - name: PostgreSQL
+        run: >-
+          mvn test -Dtest=JdbcClipboardStorageIntegrationTest
+          -Dworldeditsync.test.jdbc.type=postgresql
+          -Dworldeditsync.test.jdbc.url=jdbc:postgresql://localhost:5432/worldeditsync
+          -Dworldeditsync.test.jdbc.username=postgres -Dworldeditsync.test.jdbc.password=test
