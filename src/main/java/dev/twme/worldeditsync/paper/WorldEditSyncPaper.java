@@ -3,14 +3,10 @@ package dev.twme.worldeditsync.paper;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import dev.twme.worldeditsync.common.crypto.MessageCipher;
-import dev.twme.worldeditsync.common.protocol.PluginMessageCodec;
-import dev.twme.worldeditsync.common.protocol.TransferMemoryBudget;
-import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
 import dev.twme.worldeditsync.paper.config.PaperConfig;
 import dev.twme.worldeditsync.paper.config.DatabaseSettings;
 import dev.twme.worldeditsync.paper.config.StorageType;
-import dev.twme.worldeditsync.paper.listener.ClipboardWatcher;
 import dev.twme.worldeditsync.paper.listener.PlayerListener;
 import dev.twme.worldeditsync.paper.s3.S3StorageManager;
 import dev.twme.worldeditsync.paper.storage.JdbcClipboardStorage;
@@ -25,10 +21,8 @@ import dev.twme.worldeditsync.paper.update.UpdateChecker;
 public class WorldEditSyncPaper extends JavaPlugin {
 
     private PaperConfig paperConfig;
-    private ClipboardManager clipboardManager;
     private ClipboardSerializer clipboardSerializer;
     private SyncEngine syncEngine;
-    private ClipboardWatcher clipboardWatcher;
     private ActionBarProgress actionBarProgress;
 
     @Override
@@ -50,9 +44,6 @@ public class WorldEditSyncPaper extends JavaPlugin {
         }
 
         // Core components
-        clipboardManager = new ClipboardManager();
-        clipboardManager.setTransferMemoryBudget(new TransferMemoryBudget(
-                paperConfig.getTransferConfig().getMemoryLimitBytes()));
         clipboardSerializer = new ClipboardSerializer();
         actionBarProgress = new ActionBarProgress(this, paperConfig.isActionBarEnabled());
         MessageCipher cipher = new MessageCipher(paperConfig.getToken());
@@ -77,7 +68,7 @@ public class WorldEditSyncPaper extends JavaPlugin {
         } else if (paperConfig.isDatabaseMode()) {
             initDatabaseMode(cipher);
         } else {
-            initProxyMode(cipher, PluginMessageCodec.forPaper(paperConfig.getToken()));
+            initProxyMode();
         }
 
         if (syncEngine == null) {
@@ -91,15 +82,6 @@ public class WorldEditSyncPaper extends JavaPlugin {
         // Register player events
         getServer().getPluginManager().registerEvents(new PlayerListener(syncEngine), this);
 
-        // Storage-backed modes have their own polling; proxy mode needs this watcher.
-        if (syncEngine instanceof ProxySyncEngine proxyEngine) {
-            clipboardWatcher = new ClipboardWatcher(this, clipboardManager, clipboardSerializer,
-                    proxyEngine, paperConfig.getTransferConfig(), actionBarProgress);
-            clipboardWatcher.start(
-                    paperConfig.getTransferConfig().getWatcherInitialDelayTicks(),
-                    paperConfig.getTransferConfig().getWatcherIntervalTicks());
-        }
-
         // Check for updates
         new UpdateChecker(this).checkAsync();
 
@@ -108,14 +90,8 @@ public class WorldEditSyncPaper extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (clipboardWatcher != null) {
-            clipboardWatcher.cancel();
-        }
         if (syncEngine != null) {
             syncEngine.shutdown();
-        }
-        if (clipboardManager != null) {
-            clipboardManager.shutdown();
         }
         if (actionBarProgress != null) {
             actionBarProgress.shutdown();
@@ -123,9 +99,9 @@ public class WorldEditSyncPaper extends JavaPlugin {
         getLogger().info("WorldEditSync disabled.");
     }
 
-    private void initProxyMode(MessageCipher cipher, PluginMessageCodec pluginMessageCodec) {
-        syncEngine = new ProxySyncEngine(this, clipboardManager, clipboardSerializer,
-                cipher, pluginMessageCodec, paperConfig.getTransferConfig(), actionBarProgress);
+    private void initProxyMode() {
+        syncEngine = new ProxySyncEngine(this, clipboardSerializer, paperConfig.getToken(),
+                paperConfig.getTransferConfig(), actionBarProgress);
         getLogger().info("Initializing Proxy sync mode.");
     }
 
@@ -140,7 +116,7 @@ public class WorldEditSyncPaper extends JavaPlugin {
                 paperConfig.getTransferConfig().getMaxClipboardSize(),
                 getLogger());
 
-        syncEngine = new StorageSyncEngine(this, clipboardManager, clipboardSerializer,
+        syncEngine = new StorageSyncEngine(this, clipboardSerializer,
                 new S3ClipboardStorage(s3), paperConfig.getTransferConfig(),
                 paperConfig.getS3CheckIntervalTicks(), actionBarProgress);
         getLogger().info("Initializing S3 sync mode.");
@@ -175,7 +151,7 @@ public class WorldEditSyncPaper extends JavaPlugin {
                         paperConfig.getTransferConfig().getMaxClipboardSize());
             }
             syncEngine = new StorageSyncEngine(
-                    this, clipboardManager, clipboardSerializer, storage,
+                    this, clipboardSerializer, storage,
                     paperConfig.getTransferConfig(), settings.checkIntervalTicks(),
                     actionBarProgress);
             getLogger().info("Initializing database sync mode (backend: "

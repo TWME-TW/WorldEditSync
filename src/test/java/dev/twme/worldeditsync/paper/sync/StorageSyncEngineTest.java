@@ -1,7 +1,9 @@
 package dev.twme.worldeditsync.paper.sync;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -15,11 +17,11 @@ import org.bukkit.entity.Player;
 import org.junit.After;
 import org.junit.Test;
 
+import dev.twme.worldeditsync.common.Constants;
 import dev.twme.worldeditsync.common.config.TransferConfig;
 import dev.twme.worldeditsync.common.storage.ClipboardStorage;
 import dev.twme.worldeditsync.common.storage.StoredClipboard;
 import dev.twme.worldeditsync.common.util.HashUtil;
-import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.testing.FakeClipboards;
 import dev.twme.worldeditsync.paper.testing.FakeServer;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress;
@@ -30,7 +32,7 @@ public class StorageSyncEngineTest {
     private final FakeClipboards clipboards = new FakeClipboards();
     private final FakeStorage storage = new FakeStorage();
     private final StorageSyncEngine engine = new StorageSyncEngine(
-            server.plugin, new ClipboardManager(), clipboards, storage,
+            server.plugin, clipboards, storage,
             new TransferConfig(), 40, new ActionBarProgress(server.plugin, false));
 
     @After
@@ -119,9 +121,52 @@ public class StorageSyncEngineTest {
         assertEquals(server.warnings.toString(), 1, server.warnings.size());
     }
 
+    @Test
+    public void newerCopyFromAnotherServerIsDownloaded() throws Exception {
+        Player player = join("Tester");
+        clipboards.copy(player, "old");
+        start();
+        scan(1);
+        assertEquals("old", storage.content(player));
+
+        storage.put(player, "from another server");
+        scan(1);
+
+        assertEquals("from another server", clipboards.heldContent(player));
+    }
+
+    @Test
+    public void deniedPlayerIsNeitherInspectedNorUploaded() throws Exception {
+        Player player = join("Tester");
+        when(player.hasPermission(Constants.SYNC_PERMISSION)).thenReturn(false);
+        clipboards.copy(player, "private");
+        start();
+
+        scan(2);
+
+        assertTrue(storage.inspected.isEmpty());
+        assertNull(storage.content(player));
+    }
+
+    @Test
+    public void failedUploadIsNotRepeatedOnEveryScan() throws Exception {
+        Player player = join("Tester");
+        clipboards.copy(player, "content");
+        storage.uploadFailure = new IOException("disk full");
+        start();
+
+        scan(5);
+        assertEquals(1, storage.uploads.get());
+
+        storage.uploadFailure = null;
+        clipboards.copy(player, "another copy");
+        scan(1);
+        assertEquals("another copy", storage.content(player));
+    }
+
     private Player join(String name) {
         Player player = server.addPlayer(name);
-        engine.onPlayerJoinServer(player);
+        engine.onPlayerJoin(player);
         return player;
     }
 
@@ -142,12 +187,14 @@ public class StorageSyncEngineTest {
         private final Map<String, StoredClipboard> metadata = new ConcurrentHashMap<>();
         private final Set<String> inspected = ConcurrentHashMap.newKeySet();
         private final AtomicInteger downloads = new AtomicInteger();
+        private final AtomicInteger uploads = new AtomicInteger();
+        private volatile IOException uploadFailure;
         private volatile boolean initialized;
         private volatile long latencyMs;
 
         private void put(Player player, String content) {
             byte[] data = FakeClipboards.bytes(content);
-            upload(player.getUniqueId().toString(), data, HashUtil.sha256Hex(data), 1L);
+            store(player.getUniqueId().toString(), data, HashUtil.sha256Hex(data), 1L);
         }
 
         private String content(Player player) {
@@ -169,7 +216,15 @@ public class StorageSyncEngineTest {
         }
 
         @Override
-        public void upload(String playerId, byte[] data, String hash, long updatedAt) {
+        public void upload(String playerId, byte[] data, String hash, long updatedAt) throws IOException {
+            uploads.incrementAndGet();
+            if (uploadFailure != null) {
+                throw uploadFailure;
+            }
+            store(playerId, data, hash, updatedAt);
+        }
+
+        private void store(String playerId, byte[] data, String hash, long updatedAt) {
             payloads.put(playerId, data);
             metadata.put(playerId, new StoredClipboard(true, hash, data.length, updatedAt));
         }

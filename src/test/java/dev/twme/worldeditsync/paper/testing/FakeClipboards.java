@@ -23,6 +23,9 @@ public final class FakeClipboards extends ClipboardSerializer {
     public final AtomicInteger serializations = new AtomicInteger();
     public final AtomicInteger deserializations = new AtomicInteger();
 
+    /** Makes the next deserialization run out of memory. */
+    public volatile boolean outOfMemory;
+
     private final Map<UUID, Clipboard> held = new ConcurrentHashMap<>();
     private final Map<Clipboard, String> contents = new ConcurrentHashMap<>();
     private final Map<Clipboard, String> failures = new ConcurrentHashMap<>();
@@ -72,6 +75,10 @@ public final class FakeClipboards extends ClipboardSerializer {
     @Override
     public Clipboard deserialize(byte[] data, int maxBytes, long maxBlocks) throws IOException {
         deserializations.incrementAndGet();
+        if (outOfMemory) {
+            outOfMemory = false;
+            throw new OutOfMemoryError("Java heap space");
+        }
         String content = new String(data, StandardCharsets.UTF_8);
         if (content.startsWith(UNREADABLE)) {
             throw new IOException("Unsupported schematic");

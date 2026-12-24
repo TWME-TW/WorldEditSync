@@ -28,6 +28,7 @@ import org.bukkit.scheduler.BukkitTask;
 /**
  * Manually ticked Bukkit scheduler. Synchronous tasks only run inside {@link #tick()},
  * asynchronous tasks run on real threads, and repeating tasks run through {@link #runTimers()}.
+ * Delayed asynchronous tasks are timeouts and retries, which run through {@link #runTimeouts()}.
  */
 public final class FakeServer implements AutoCloseable {
 
@@ -36,6 +37,7 @@ public final class FakeServer implements AutoCloseable {
 
     private final List<Player> players = new CopyOnWriteArrayList<>();
     private final List<Runnable> timers = new CopyOnWriteArrayList<>();
+    private final List<Runnable> timeouts = new CopyOnWriteArrayList<>();
     private final List<ScheduledTask> syncTasks = new ArrayList<>();
     private final ExecutorService asyncExecutor = Executors.newCachedThreadPool();
     private final AtomicInteger activeAsyncTasks = new AtomicInteger();
@@ -78,9 +80,11 @@ public final class FakeServer implements AutoCloseable {
                 .thenAnswer(call -> scheduleSync(call.getArgument(1), call.getArgument(2)));
         lenient().when(scheduler.runTaskAsynchronously(any(), any(Runnable.class)))
                 .thenAnswer(call -> runAsync(call.getArgument(1)));
-        // Delayed async work is only used for timeouts and retries; tests trigger those explicitly.
         lenient().when(scheduler.runTaskLaterAsynchronously(any(), any(Runnable.class), anyLong()))
-                .thenAnswer(ignored -> mock(BukkitTask.class));
+                .thenAnswer(call -> {
+                    timeouts.add(call.getArgument(1));
+                    return mock(BukkitTask.class);
+                });
         lenient().when(scheduler.runTaskTimerAsynchronously(
                 any(), any(Runnable.class), anyLong(), anyLong())).thenAnswer(call -> {
                     timers.add(call.getArgument(1));
@@ -102,6 +106,14 @@ public final class FakeServer implements AutoCloseable {
     /** Runs one interval of every repeating task and settles all work it caused. */
     public void runTimers() throws InterruptedException {
         timers.forEach(Runnable::run);
+        settle();
+    }
+
+    /** Runs everything that is waiting for a delay, without the tasks this schedules in turn. */
+    public void runTimeouts() throws InterruptedException {
+        List<Runnable> due = List.copyOf(timeouts);
+        timeouts.removeAll(due);
+        due.forEach(Runnable::run);
         settle();
     }
 
