@@ -25,6 +25,8 @@ import dev.twme.worldeditsync.common.protocol.TransferSession;
 import dev.twme.worldeditsync.common.util.HashUtil;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
+import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer.DecodedClipboard;
+import dev.twme.worldeditsync.paper.clipboard.UnreadableClipboardException;
 import dev.twme.worldeditsync.paper.sync.UploadSessionListener;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress.Operation;
@@ -275,25 +277,13 @@ public class PluginMessageHandler implements PluginMessageListener {
 
         TransferSession session = clipboardManager.getDownloadSession(sessionId);
         if (session == null) {
-            logger.warning("Received chunk for unknown session: " + sessionId);
+            logger.fine("Received chunk for unknown session: " + sessionId);
             return;
         }
         if (!sessionId.equals(clipboardManager.getActiveSessionId(player.getUniqueId()))) {
-            logger.warning("Received chunk for inactive session: " + sessionId);
+            logger.fine("Received chunk for inactive session: " + sessionId);
             return;
         }
-        if (chunkIndex >= session.getTotalChunks()) {
-            rejectDownload(player, sessionId, "invalid_chunk_index");
-            return;
-        }
-        int expectedLength = Math.min(
-                transferConfig.getChunkSize(),
-                session.getTotalBytes() - chunkIndex * transferConfig.getChunkSize());
-        if (chunkLength != expectedLength) {
-            rejectDownload(player, sessionId, "invalid_chunk_layout");
-            return;
-        }
-
         boolean added;
         try {
             added = session.addChunk(chunkIndex, chunkData);
@@ -333,24 +323,15 @@ public class PluginMessageHandler implements PluginMessageListener {
             try {
                 byte[] assembled = session.assemble();
                 byte[] decrypted = cipher.decrypt(assembled);
-                String actualHash = HashUtil.sha256Hex(decrypted);
-
-                if (!actualHash.equalsIgnoreCase(session.getExpectedHash())) {
-                    logger.warning("Hash mismatch after download for " + playerName
-                            + ": expected " + session.getExpectedHash() + ", got " + actualHash);
-                    rejectDownload(player, sessionId, "hash_mismatch");
-                    return;
-                }
-
-                Clipboard clipboard = clipboardSerializer.deserialize(
-                        decrypted, transferConfig.getMaxClipboardSize(),
+                DecodedClipboard decoded = clipboardSerializer.decode(
+                        decrypted, session.getExpectedHash(), transferConfig.getMaxClipboardSize(),
                         transferConfig.getMaxClipboardBlocks());
-                String localHash = HashUtil.sha256Hex(clipboardSerializer.serialize(
-                        clipboard, transferConfig.getMaxClipboardSize(),
-                        transferConfig.getMaxClipboardBlocks()));
                 SchedulerUtil.runOnEntityThread(plugin, player,
                         () -> applyDownloadedClipboard(
-                                player, sessionId, clipboard, actualHash, localHash));
+                                player, sessionId, decoded, session.getExpectedHash()));
+            } catch (UnreadableClipboardException | SecurityException e) {
+                SchedulerUtil.runOnEntityThread(plugin, player,
+                        () -> abandonDownload(player, session, e.getMessage()));
             } catch (Exception e) {
                 logger.severe("Failed to complete download for " + playerName + ": " + e.getMessage());
                 rejectDownload(player, sessionId, "download_failed");
@@ -370,8 +351,7 @@ public class PluginMessageHandler implements PluginMessageListener {
     }
 
     private void applyDownloadedClipboard(Player player, String sessionId,
-                                          Clipboard clipboard, String remoteHash,
-                                          String localHash) {
+                                          DecodedClipboard decoded, String remoteHash) {
         UUID playerId = player.getUniqueId();
         if (!player.hasPermission(Constants.SYNC_PERMISSION)) {
             clipboardManager.removePlayer(playerId);
@@ -393,9 +373,9 @@ public class PluginMessageHandler implements PluginMessageListener {
         }
 
         try {
-            clipboardSerializer.setPlayerClipboard(player, clipboard);
+            clipboardSerializer.setPlayerClipboard(player, decoded.clipboard());
             clipboardManager.markDownloadedClipboard(
-                    playerId, clipboard, remoteHash, localHash);
+                    playerId, decoded.clipboard(), remoteHash, decoded.localHash());
             clipboardManager.removeDownloadSession(sessionId);
             clipboardManager.clearActiveSession(playerId);
             clipboardManager.forceSetState(playerId, SyncState.IDLE);
@@ -407,6 +387,24 @@ public class PluginMessageHandler implements PluginMessageListener {
             logger.severe("Failed to apply clipboard for " + player.getName() + ": " + e.getMessage());
             rejectDownload(player, sessionId, "clipboard_apply_failed");
         }
+    }
+
+    /** Ends a download whose content this server can never use, so it is not requested again. */
+    private void abandonDownload(Player player, TransferSession session, String reason) {
+        UUID playerId = player.getUniqueId();
+        String sessionId = session.getSessionId();
+        failDownloadProgress(sessionId);
+        if (!player.isOnline() || !sessionId.equals(clipboardManager.getActiveSessionId(playerId))) {
+            return;
+        }
+        logger.warning("The clipboard stored for " + player.getName() + " cannot be read on this server ("
+                + reason + "). It is skipped until the player copies something new.");
+        clipboardManager.ignoreRemote(playerId, session.getExpectedHash(),
+                clipboardSerializer.getPlayerClipboard(player));
+        clipboardManager.clearActiveSession(playerId);
+        clipboardManager.forceSetState(playerId, SyncState.IDLE);
+        player.sendPluginMessage(plugin, Constants.CHANNEL, pluginMessageCodec.encode(
+                ProtocolCodec.encodeCancel(sessionId, "unreadable_clipboard")));
     }
 
     private void timeoutDownload(Player player, String sessionId) {

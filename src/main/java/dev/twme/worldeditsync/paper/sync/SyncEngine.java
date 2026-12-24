@@ -9,15 +9,6 @@ import org.bukkit.entity.Player;
 public interface SyncEngine {
 
     /**
-     * Called when a player's clipboard has changed and needs to be uploaded.
-     *
-     * @param player     the player
-     * @param data       serialized, unencrypted clipboard bytes
-     * @param hash       SHA-256 hash of the original (unencrypted) data
-     */
-    void uploadClipboard(Player player, byte[] data, String hash);
-
-    /**
      * Called when a player joins a server and needs to check/download their clipboard.
      */
     void onPlayerJoinServer(Player player);

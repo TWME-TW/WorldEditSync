@@ -13,14 +13,13 @@ import dev.twme.worldeditsync.common.Constants;
 public class InboundMessageLimiterTest {
 
     @Test
-    public void capsMessagesBeforeProtocolProcessing() {
-        InboundMessageLimiter limiter = new InboundMessageLimiter();
+    public void authenticatedBurstsAfterALagSpikeAreNotLimited() {
+        InboundMessageLimiter limiter = new InboundMessageLimiter(() -> 1_000L);
         UUID playerId = UUID.randomUUID();
 
-        for (int i = 0; i < Constants.MAX_INBOUND_MESSAGES_PER_SECOND; i++) {
-            assertTrue(limiter.tryAcquire(playerId, 1));
+        for (int i = 0; i < 5_000; i++) {
+            assertTrue(limiter.tryAcquire(playerId, Constants.MAX_PLUGIN_MESSAGE_SIZE));
         }
-        assertFalse(limiter.tryAcquire(playerId, 1));
     }
 
     @Test

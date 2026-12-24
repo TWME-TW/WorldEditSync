@@ -15,6 +15,7 @@ import dev.twme.worldeditsync.common.model.SyncState;
 import dev.twme.worldeditsync.common.protocol.PluginMessageCodec;
 import dev.twme.worldeditsync.common.protocol.ProtocolCodec;
 import dev.twme.worldeditsync.common.protocol.ProtocolValidation;
+import dev.twme.worldeditsync.common.protocol.TransferSession;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
 import dev.twme.worldeditsync.paper.message.PluginMessageHandler;
@@ -27,6 +28,8 @@ import dev.twme.worldeditsync.paper.util.SchedulerUtil;
  * Proxy-mode sync engine: uploads/downloads clipboards via BungeeCord/Velocity Plugin Messages.
  */
 public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
+
+    private static final String DOWNLOAD_FAILURE = "download";
 
     private final JavaPlugin plugin;
     private final ClipboardManager clipboardManager;
@@ -83,7 +86,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         logger.info("Proxy sync engine shut down.");
     }
 
-    @Override
+    /** Uploads a changed clipboard. Called from an async thread with the player in CHECKING state. */
     public void uploadClipboard(Player player, byte[] data, String hash) {
         UUID playerId = player.getUniqueId();
         Object playerToken = clipboardManager.getPlayerToken(playerId);
@@ -107,8 +110,10 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         int reservedBytes = Math.toIntExact((long) data.length
                 + (cipher.isEnabled() ? MessageCipher.ENCRYPTION_OVERHEAD_BYTES : 0L));
         if (!clipboardManager.tryReserveTransferMemory(reservedBytes)) {
-            logger.warning("Clipboard upload is waiting because the transfer memory limit was reached for "
-                    + player.getName());
+            if (clipboardManager.recordUploadFailure(playerId, hash).isFirst()) {
+                logger.warning("Clipboard upload is waiting because the transfer memory limit was reached for "
+                        + player.getName());
+            }
             clipboardManager.forceSetState(playerId, SyncState.IDLE);
             return;
         }
@@ -120,7 +125,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
             clipboardManager.releaseTransferMemory(reservedBytes);
             logger.warning("Clipboard encryption failed for " + player.getName() + ": " + e.getMessage());
             if (clipboardManager.isCurrentPlayerToken(playerId, playerToken)) {
-                clipboardManager.forgetClipboard(playerId);
+                clipboardManager.recordUploadFailure(playerId, hash);
                 clipboardManager.forceSetState(playerId, SyncState.IDLE);
             }
             return;
@@ -142,7 +147,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         }
 
         int chunkSize = transferConfig.getChunkSize();
-        int totalChunks = (int) Math.ceil((double) payload.length / chunkSize);
+        int totalChunks = TransferSession.chunkCount(payload.length, chunkSize);
         String sessionId = UUID.randomUUID().toString();
 
         clipboardManager.setActiveSessionId(playerId, sessionId);
@@ -237,7 +242,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         }
 
         try {
-            int chunksPerTick = chunksPerPump();
+            int chunksPerTick = transferConfig.getChunksPerPump();
             for (int sent = 0; sent < chunksPerTick && upload.nextChunkIndex < upload.totalChunks; sent++) {
                 int chunkIndex = upload.nextChunkIndex++;
                 int offset = chunkIndex * transferConfig.getChunkSize();
@@ -264,14 +269,6 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
             logger.warning("Clipboard upload failed for " + player.getName() + ": " + e.getMessage());
             failUpload(upload, sessionId);
         }
-    }
-
-    private int chunksPerPump() {
-        long delayMs = transferConfig.getChunkSendDelayMs();
-        if (delayMs <= 0) {
-            return Constants.MAX_CHUNKS_PER_TICK;
-        }
-        return Math.max(1, Math.min(Constants.MAX_CHUNKS_PER_TICK, (int) (50L / delayMs)));
     }
 
     private long pumpDelayTicks() {
@@ -321,9 +318,11 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         clipboardManager.clearActiveSession(playerId);
         clipboardManager.forceSetState(playerId, SyncState.PENDING_SYNC);
         clipboardManager.setActiveSessionId(playerId, requestId);
+        long delayMs = clipboardManager.recordFailure(playerId, DOWNLOAD_FAILURE).delayMs();
         logger.warning("Clipboard download failed for " + player.getName()
-                + " (" + reason + "); restarting the protected sync handshake.");
-        sendInitialSyncRequest(player, requestId, 1);
+                + " (" + reason + "); retrying in " + delayMs / 1_000L + " seconds.");
+        SchedulerUtil.runDelayedAsync(
+                plugin, () -> sendInitialSyncRequest(player, requestId, 1), delayMs);
     }
 
     private void timeoutUpload(Player player, String sessionId) {
@@ -365,7 +364,7 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
         upload.progress.fail();
         if (sessionId.equals(clipboardManager.getActiveSessionId(upload.playerId))) {
             clipboardManager.clearActiveSession(upload.playerId);
-            clipboardManager.forgetClipboard(upload.playerId);
+            clipboardManager.recordUploadFailure(upload.playerId, upload.hash);
             clipboardManager.forceSetState(upload.playerId, SyncState.IDLE);
         }
         return true;
@@ -408,19 +407,15 @@ public class ProxySyncEngine implements SyncEngine, UploadSessionListener {
             player.sendPluginMessage(plugin, Constants.CHANNEL,
                     pluginMessageCodec.encode(ProtocolCodec.encodeSyncRequest(requestId)));
 
-            if (attempt < Constants.INITIAL_SYNC_MAX_ATTEMPTS) {
-                SchedulerUtil.runDelayedAsync(plugin,
-                        () -> sendInitialSyncRequest(player, requestId, attempt + 1),
-                        Constants.INITIAL_SYNC_RETRY_MS);
-            } else {
-                SchedulerUtil.runDelayedAsync(plugin, () -> {
-                    if (clipboardManager.getState(playerId) == SyncState.PENDING_SYNC
-                            && requestId.equals(clipboardManager.getActiveSessionId(playerId))) {
-                        logger.warning("Proxy did not answer the initial clipboard sync request for "
-                                + player.getName() + "; uploads remain paused to avoid overwriting remote data.");
-                    }
-                }, Constants.INITIAL_SYNC_RETRY_MS);
+            if (attempt == Constants.INITIAL_SYNC_MAX_ATTEMPTS) {
+                logger.warning("Proxy has not answered the clipboard sync request for " + player.getName()
+                        + "; uploads stay paused to avoid overwriting remote data. Retrying every "
+                        + Constants.INITIAL_SYNC_SLOW_RETRY_MS / 1_000L + " seconds.");
             }
+            SchedulerUtil.runDelayedAsync(plugin,
+                    () -> sendInitialSyncRequest(player, requestId, attempt + 1),
+                    attempt < Constants.INITIAL_SYNC_MAX_ATTEMPTS
+                            ? Constants.INITIAL_SYNC_RETRY_MS : Constants.INITIAL_SYNC_SLOW_RETRY_MS);
         });
     }
 

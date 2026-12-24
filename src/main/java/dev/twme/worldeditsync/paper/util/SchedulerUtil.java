@@ -4,6 +4,9 @@ import java.util.concurrent.TimeUnit;
 
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 
 /**
  * Scheduler abstraction that supports Spigot, Paper, and Folia.
@@ -101,16 +104,13 @@ public final class SchedulerUtil {
         }
     }
 
-    /**
-     * Cancel a task handle returned by {@link #runAtFixedRateAsync}.
-     * Uses reflection so neither {@code BukkitTask} nor Folia's {@code ScheduledTask}
-     * is referenced directly, keeping the class loadable on all platforms.
-     */
+    /** Cancels a task handle returned by any of the methods above. */
     public static void cancelTask(Object handle) {
-        if (handle == null) return;
-        try {
-            handle.getClass().getMethod("cancel").invoke(handle);
-        } catch (ReflectiveOperationException ignored) {}
+        if (handle instanceof BukkitTask task) {
+            task.cancel();
+        } else if (handle != null) {
+            FoliaSchedulerBridge.cancel(handle);
+        }
     }
 
     /**
@@ -120,6 +120,10 @@ public final class SchedulerUtil {
     private static final class FoliaSchedulerBridge {
 
         private FoliaSchedulerBridge() {}
+
+        private static void cancel(Object handle) {
+            ((ScheduledTask) handle).cancel();
+        }
 
         private static Object runAsync(JavaPlugin plugin, Runnable task) {
             return plugin.getServer().getAsyncScheduler().runNow(plugin, $ -> task.run());

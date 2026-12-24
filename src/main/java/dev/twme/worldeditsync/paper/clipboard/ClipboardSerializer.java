@@ -11,6 +11,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import dev.twme.worldeditsync.common.Constants;
+import dev.twme.worldeditsync.common.util.HashUtil;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -128,6 +129,28 @@ public class ClipboardSerializer {
             validateVolume(clipboard, maxBlocks);
             return clipboard;
         }
+    }
+
+    /** Verifies and deserializes a downloaded clipboard and computes its local hash. */
+    public DecodedClipboard decode(byte[] data, String expectedHash, int maxBytes, long maxBlocks)
+            throws UnreadableClipboardException {
+        try {
+            if (!HashUtil.sha256Hex(data).equalsIgnoreCase(expectedHash)) {
+                throw new IOException("clipboard hash mismatch");
+            }
+            Clipboard clipboard = deserialize(data, maxBytes, maxBlocks);
+            return new DecodedClipboard(clipboard,
+                    HashUtil.sha256Hex(serialize(clipboard, maxBytes, maxBlocks)));
+        } catch (Exception e) {
+            throw new UnreadableClipboardException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * @param localHash hash of the clipboard as this server would serialize it, which can differ
+     *                  from the remote hash when another WorldEdit or game version wrote it
+     */
+    public record DecodedClipboard(Clipboard clipboard, String localHash) {
     }
 
     /** Set the player's WorldEdit clipboard. */

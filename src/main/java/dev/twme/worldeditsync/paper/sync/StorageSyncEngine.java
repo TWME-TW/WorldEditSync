@@ -3,7 +3,6 @@ package dev.twme.worldeditsync.paper.sync;
 import java.util.UUID;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
@@ -22,9 +21,12 @@ import dev.twme.worldeditsync.common.storage.ClipboardStorage;
 import dev.twme.worldeditsync.common.storage.StoredClipboard;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
+import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer.DecodedClipboard;
+import dev.twme.worldeditsync.paper.clipboard.UnreadableClipboardException;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress.Operation;
 import dev.twme.worldeditsync.paper.ui.ActionBarProgress.ProgressHandle;
+import dev.twme.worldeditsync.paper.util.BoundedWorkers;
 import dev.twme.worldeditsync.paper.util.SchedulerUtil;
 
 /** Synchronizes clipboards through shared storage without network I/O on server threads. */
@@ -42,7 +44,7 @@ public class StorageSyncEngine implements SyncEngine {
     private final ActionBarProgress actionBarProgress;
     private final Logger logger;
     private final Object lifecycleLock = new Object();
-    private final Semaphore workerSlots = new Semaphore(2);
+    private final BoundedWorkers workers;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicBoolean ready = new AtomicBoolean();
     private final AtomicBoolean scanPending = new AtomicBoolean();
@@ -65,6 +67,7 @@ public class StorageSyncEngine implements SyncEngine {
         this.checkIntervalTicks = Math.max(1, checkIntervalTicks);
         this.actionBarProgress = actionBarProgress;
         this.logger = plugin.getLogger();
+        this.workers = new BoundedWorkers(plugin, 2);
         this.storage.setUpdateListener(this::onStorageUpdate);
     }
 
@@ -168,48 +171,13 @@ public class StorageSyncEngine implements SyncEngine {
         SchedulerUtil.cancelTask(pendingInitialization);
         SchedulerUtil.cancelTask(activeWatcher);
         inspectionsPending.clear();
+        workers.clear();
         try {
             storage.close();
         } catch (Exception e) {
             logger.warning("Failed to close " + storage.description() + " storage: " + e.getMessage());
         }
         logger.info(storage.description() + " sync engine shut down.");
-    }
-
-    @Override
-    public void uploadClipboard(Player player, byte[] data, String hash) {
-        UUID playerId = player.getUniqueId();
-        Object playerToken = clipboardManager.getPlayerToken(playerId);
-        if (!running.get() || !ready.get()
-                || data.length <= 0
-                || data.length > transferConfig.getMaxClipboardSize()
-                || !ProtocolValidation.isSha256(hash)) {
-            clipboardManager.forceSetState(playerId, SyncState.IDLE);
-            return;
-        }
-        if (!clipboardManager.compareAndSetState(playerId, SyncState.CHECKING, SyncState.UPLOADING)
-                && !clipboardManager.compareAndSetState(playerId, SyncState.IDLE, SyncState.UPLOADING)) {
-            return;
-        }
-        if (!workerSlots.tryAcquire()) {
-            clipboardManager.forceSetState(playerId, SyncState.IDLE);
-            return;
-        }
-
-        String playerName = player.getName();
-        ProgressHandle progress = actionBarProgress.begin(player, Operation.UPLOAD);
-        try {
-            if (SchedulerUtil.runAsync(plugin,
-                    () -> uploadSerializedClipboard(
-                            playerId, playerToken, playerName, data, hash, progress)) == null) {
-                progress.fail();
-                finishWorker(playerId, playerToken);
-            }
-        } catch (RuntimeException e) {
-            progress.fail();
-            finishWorker(playerId, playerToken);
-            throw e;
-        }
     }
 
     @Override
@@ -272,7 +240,7 @@ public class StorageSyncEngine implements SyncEngine {
                     inspectionsPending.remove(playerUuid);
                     return;
                 }
-                scheduleReservedInspection(player);
+                scheduleReservedInspection(player, true);
             }) == null) {
                 inspectionsPending.remove(playerUuid);
             }
@@ -287,16 +255,16 @@ public class StorageSyncEngine implements SyncEngine {
         }
         UUID playerId = player.getUniqueId();
         if (inspectionsPending.add(playerId)) {
-            scheduleReservedInspection(player);
+            scheduleReservedInspection(player, false);
         }
     }
 
-    private void scheduleReservedInspection(Player player) {
+    private void scheduleReservedInspection(Player player, boolean remoteChanged) {
         UUID playerId = player.getUniqueId();
         try {
             if (SchedulerUtil.runOnEntityThread(plugin, player, () -> {
                 try {
-                    inspectPlayer(player);
+                    inspectPlayer(player, remoteChanged);
                 } finally {
                     inspectionsPending.remove(playerId);
                 }
@@ -308,7 +276,7 @@ public class StorageSyncEngine implements SyncEngine {
         }
     }
 
-    private void inspectPlayer(Player player) {
+    private void inspectPlayer(Player player, boolean remoteChanged) {
         UUID playerId = player.getUniqueId();
         if (!running.get() || !ready.get()
                 || !player.isOnline() || !player.hasPermission(Constants.SYNC_PERMISSION)) {
@@ -324,6 +292,10 @@ public class StorageSyncEngine implements SyncEngine {
 
         try {
             Clipboard clipboard = clipboardSerializer.getPlayerClipboard(player);
+            if (!remoteChanged && !clipboardManager.needsRemoteCheck(playerId, clipboard)) {
+                resetCheck(playerId, playerToken);
+                return;
+            }
             String playerName = player.getName();
             Object task = SchedulerUtil.runDelayedOnEntityThread(
                     plugin,
@@ -347,22 +319,9 @@ public class StorageSyncEngine implements SyncEngine {
             resetCheck(playerId, playerToken);
             return;
         }
-        if (!workerSlots.tryAcquire()) {
+        if (!workers.submit(() -> synchronizePlayer(
+                player, playerId, playerToken, playerName, expectedClipboard))) {
             resetCheck(playerId, playerToken);
-            return;
-        }
-
-        try {
-            if (SchedulerUtil.runAsync(plugin,
-                    () -> synchronizePlayer(
-                            player, playerId, playerToken, playerName, expectedClipboard)) == null) {
-                workerSlots.release();
-                resetCheck(playerId, playerToken);
-            }
-        } catch (RuntimeException e) {
-            workerSlots.release();
-            resetCheck(playerId, playerToken);
-            throw e;
         }
     }
 
@@ -380,20 +339,25 @@ public class StorageSyncEngine implements SyncEngine {
                 return;
             }
             StoredClipboard remote = storage.inspect(playerId.toString());
+            clipboardManager.markRemoteChecked(playerId);
             if (remote.exists() && !ProtocolValidation.isSha256(remote.hash())) {
                 throw new SecurityException(storage.description() + " clipboard hash metadata is invalid");
             }
 
             String knownRemoteHash = clipboardManager.getRemoteHash(playerId);
-            if (remote.exists()
+            boolean unreadable = clipboardManager.isIgnoredRemote(playerId, remote);
+            if (remote.exists() && !unreadable
                     && (knownRemoteHash == null
                     || !remote.hash().equalsIgnoreCase(knownRemoteHash))) {
+                if (clipboardManager.isBackingOff(playerId, remote)) {
+                    return;
+                }
                 callbackScheduled = downloadRemoteClipboard(
                         player, playerId, playerToken, playerName, clipboard, remote);
                 return;
             }
 
-            if (clipboard == null) {
+            if (clipboard == null || clipboardManager.isUploadSuspended(playerId, clipboard)) {
                 return;
             }
             String localHash = clipboardManager.getLocalHash(playerId);
@@ -414,14 +378,9 @@ public class StorageSyncEngine implements SyncEngine {
                                 player, playerId, playerToken, playerName, clipboard, e));
                 return;
             }
-            if (serialized.length > transferConfig.getMaxClipboardSize()) {
-                logger.warning("Clipboard too large for " + storage.description() + " sync for " + playerName
-                        + ": " + serialized.length + " bytes");
-                return;
-            }
             String hash = HashUtil.sha256Hex(serialized);
             clipboardManager.markSerializedClipboard(playerId, clipboard, hash);
-            if (remote.exists() && hash.equalsIgnoreCase(localHash)) {
+            if (remote.exists() && !unreadable && hash.equalsIgnoreCase(localHash)) {
                 return;
             }
 
@@ -433,7 +392,6 @@ public class StorageSyncEngine implements SyncEngine {
         } catch (Exception e) {
             logOperationalFailure(storage.description() + " sync failed for " + playerName, e);
         } finally {
-            workerSlots.release();
             if (!callbackScheduled) {
                 resetSynchronization(playerId, playerToken);
             }
@@ -449,33 +407,22 @@ public class StorageSyncEngine implements SyncEngine {
             resetCheck(playerId, playerToken);
             return;
         }
-        if (!workerSlots.tryAcquire()) {
-            resetCheck(playerId, playerToken);
-            return;
-        }
         if (!clipboardManager.compareAndSetState(
                 playerId, SyncState.CHECKING, SyncState.UPLOADING)) {
-            workerSlots.release();
             return;
         }
 
         ProgressHandle progress = actionBarProgress.begin(player, Operation.UPLOAD);
-        try {
-            if (SchedulerUtil.runAsync(plugin,
-                    () -> uploadSerializedClipboard(
-                            playerId, playerToken, playerName, serialized, hash, progress)) == null) {
-                progress.fail();
-                finishWorker(playerId, playerToken);
-            }
-        } catch (RuntimeException e) {
+        if (!workers.submitFirst(() -> uploadSerializedClipboard(
+                playerId, playerToken, playerName, expectedClipboard, serialized, hash, progress))) {
             progress.fail();
-            finishWorker(playerId, playerToken);
-            throw e;
+            resetSynchronization(playerId, playerToken);
         }
     }
 
     private void uploadSerializedClipboard(UUID playerId, Object playerToken,
-                                           String playerName, byte[] data, String hash,
+                                           String playerName, Clipboard clipboard,
+                                           byte[] data, String hash,
                                            ProgressHandle progress) {
         try {
             if (!running.get() || !ready.get()
@@ -494,9 +441,12 @@ public class StorageSyncEngine implements SyncEngine {
             logger.fine("Uploaded clipboard to " + storage.description() + " for " + playerName);
         } catch (Exception e) {
             progress.fail();
+            if (clipboardManager.isCurrentPlayerToken(playerId, playerToken)) {
+                clipboardManager.recordFailure(playerId, clipboard);
+            }
             logOperationalFailure(storage.description() + " upload failed for " + playerName, e);
         } finally {
-            finishWorker(playerId, playerToken);
+            resetSynchronization(playerId, playerToken);
         }
     }
 
@@ -506,9 +456,11 @@ public class StorageSyncEngine implements SyncEngine {
         boolean clipboardWasReplaced = clipboardSerializer.getPlayerClipboard(player)
                 != expectedClipboard;
         clipboardManager.clearSerializedClipboard(playerId, expectedClipboard);
-        if (!clipboardWasReplaced && clipboardManager.isCurrentPlayerToken(playerId, playerToken)) {
-            logOperationalFailure(storage.description() + " clipboard serialization failed for "
-                    + playerName, exception);
+        if (!clipboardWasReplaced && clipboardManager.isCurrentPlayerToken(playerId, playerToken)
+                && clipboardManager.recordFailure(playerId, expectedClipboard).isFirst()) {
+            logger.warning("Clipboard of " + playerName + " cannot be synchronized: "
+                    + exception.getMessage());
+            actionBarProgress.begin(player, Operation.UPLOAD).fail();
         }
         resetCheck(playerId, playerToken);
     }
@@ -527,16 +479,9 @@ public class StorageSyncEngine implements SyncEngine {
         ProgressHandle progress = actionBarProgress.begin(player, Operation.DOWNLOAD);
         try {
             byte[] data = storage.download(playerId.toString(), remote);
-            String actualHash = HashUtil.sha256Hex(data);
-            if (!actualHash.equalsIgnoreCase(remote.hash())) {
-                throw new SecurityException(storage.description() + " clipboard hash mismatch");
-            }
-            Clipboard downloaded = clipboardSerializer.deserialize(
-                    data, transferConfig.getMaxClipboardSize(),
+            DecodedClipboard decoded = clipboardSerializer.decode(
+                    data, remote.hash(), transferConfig.getMaxClipboardSize(),
                     transferConfig.getMaxClipboardBlocks());
-            String localHash = HashUtil.sha256Hex(clipboardSerializer.serialize(
-                    downloaded, transferConfig.getMaxClipboardSize(),
-                    transferConfig.getMaxClipboardBlocks()));
             boolean scheduled = scheduleEntityContinuation(player, playerId, playerToken, () -> {
                 if (!running.get()
                         || !player.isOnline()
@@ -551,9 +496,9 @@ public class StorageSyncEngine implements SyncEngine {
                     return;
                 }
                 try {
-                    clipboardSerializer.setPlayerClipboard(player, downloaded);
+                    clipboardSerializer.setPlayerClipboard(player, decoded.clipboard());
                     clipboardManager.markDownloadedClipboard(
-                            playerId, downloaded, actualHash, localHash);
+                            playerId, decoded.clipboard(), remote.hash(), decoded.localHash());
                     progress.complete();
                     logger.info("Clipboard synced from " + storage.description() + " for " + playerName);
                 } catch (Exception e) {
@@ -568,8 +513,16 @@ public class StorageSyncEngine implements SyncEngine {
                 progress.cancel();
             }
             return scheduled;
+        } catch (UnreadableClipboardException | SecurityException e) {
+            // Wrong token, unsupported schematic, or limits that differ between servers.
+            progress.fail();
+            clipboardManager.ignoreRemote(playerId, remote, expectedClipboard);
+            logger.warning("The clipboard stored for " + playerName + " cannot be read on this server ("
+                    + e.getMessage() + "). It is skipped until the player copies something new.");
+            return false;
         } catch (Exception e) {
             progress.fail();
+            clipboardManager.recordFailure(playerId, remote);
             throw e;
         }
     }
@@ -599,11 +552,6 @@ public class StorageSyncEngine implements SyncEngine {
                 || state == SyncState.DOWNLOADING) {
             clipboardManager.forceSetState(playerId, SyncState.IDLE);
         }
-    }
-
-    private void finishWorker(UUID playerId, Object playerToken) {
-        workerSlots.release();
-        resetSynchronization(playerId, playerToken);
     }
 
     private boolean scheduleEntityContinuation(Player player, UUID playerId, Object playerToken,

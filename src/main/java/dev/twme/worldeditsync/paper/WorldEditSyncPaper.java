@@ -92,9 +92,9 @@ public class WorldEditSyncPaper extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new PlayerListener(syncEngine), this);
 
         // Storage-backed modes have their own polling; proxy mode needs this watcher.
-        if (paperConfig.isProxyMode()) {
+        if (syncEngine instanceof ProxySyncEngine proxyEngine) {
             clipboardWatcher = new ClipboardWatcher(this, clipboardManager, clipboardSerializer,
-                    syncEngine, paperConfig.getTransferConfig());
+                    proxyEngine, paperConfig.getTransferConfig(), actionBarProgress);
             clipboardWatcher.start(
                     paperConfig.getTransferConfig().getWatcherInitialDelayTicks(),
                     paperConfig.getTransferConfig().getWatcherIntervalTicks());

@@ -19,9 +19,7 @@ public final class Constants {
     /** Caps the amount of plugin-message work performed for one player in one tick. */
     public static final int MAX_CHUNKS_PER_TICK = 8;
 
-    /** Per-player inbound budget, enforced before authentication/decryption. */
-    public static final int MAX_INBOUND_MESSAGES_PER_SECOND = 200;
-    public static final int MAX_INBOUND_BYTES_PER_SECOND = 8 * 1024 * 1024;
+    /** Limits for messages that fail authentication. */
     public static final int MAX_INVALID_MESSAGES_PER_SECOND = 1_024;
     public static final long INVALID_MESSAGE_PLAYER_COOLDOWN_MS = 1_000L;
     public static final long INVALID_MESSAGE_GLOBAL_COOLDOWN_MS = 250L;
@@ -42,7 +40,20 @@ public final class Constants {
     public static final int DEFAULT_WATCHER_INTERVAL_TICKS = 60; // 3 seconds
     public static final int DEFAULT_WATCHER_INITIAL_DELAY_TICKS = 40;
     public static final long UNCHANGED_CLIPBOARD_RECHECK_MS = 60_000L;
+
+    /** Pause after a failed transfer, doubled for every further failure of the same clipboard. */
+    public static final long RETRY_BACKOFF_MIN_MS = 5_000L;
+    public static final long RETRY_BACKOFF_MAX_MS = 300_000L;
+
+    /**
+     * Shared storage is checked on every scan while a previous server may still be finishing an
+     * upload. After that only the player's own copies change it, so checks become less frequent.
+     */
+    public static final long REMOTE_SETTLE_MS = 60_000L;
+    public static final long SETTLED_REMOTE_CHECK_MS = 30_000L;
+
     public static final long DEFAULT_CLIPBOARD_TTL_MINUTES = 60;
     public static final int INITIAL_SYNC_MAX_ATTEMPTS = 5;
     public static final long INITIAL_SYNC_RETRY_MS = 1_000;
+    public static final long INITIAL_SYNC_SLOW_RETRY_MS = 30_000;
 }

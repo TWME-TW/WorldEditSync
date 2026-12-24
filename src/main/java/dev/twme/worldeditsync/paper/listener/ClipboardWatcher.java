@@ -1,7 +1,6 @@
 package dev.twme.worldeditsync.paper.listener;
 
 import java.util.UUID;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
@@ -16,7 +15,10 @@ import dev.twme.worldeditsync.common.model.SyncState;
 import dev.twme.worldeditsync.common.util.HashUtil;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardManager;
 import dev.twme.worldeditsync.paper.clipboard.ClipboardSerializer;
-import dev.twme.worldeditsync.paper.sync.SyncEngine;
+import dev.twme.worldeditsync.paper.sync.ProxySyncEngine;
+import dev.twme.worldeditsync.paper.ui.ActionBarProgress;
+import dev.twme.worldeditsync.paper.ui.ActionBarProgress.Operation;
+import dev.twme.worldeditsync.paper.util.BoundedWorkers;
 import dev.twme.worldeditsync.paper.util.SchedulerUtil;
 
 /**
@@ -29,23 +31,26 @@ public class ClipboardWatcher {
     private final JavaPlugin plugin;
     private final ClipboardManager clipboardManager;
     private final ClipboardSerializer clipboardSerializer;
-    private final SyncEngine syncEngine;
+    private final ProxySyncEngine syncEngine;
     private final TransferConfig transferConfig;
+    private final ActionBarProgress actionBarProgress;
     private final Logger logger;
-    private final Semaphore serializationSlots = new Semaphore(2);
+    private final BoundedWorkers workers;
     private final AtomicBoolean scanPending = new AtomicBoolean();
     private final AtomicBoolean running = new AtomicBoolean();
     private Object watcherTask;
 
     public ClipboardWatcher(JavaPlugin plugin, ClipboardManager clipboardManager,
-                            ClipboardSerializer clipboardSerializer, SyncEngine syncEngine,
-                            TransferConfig transferConfig) {
+                            ClipboardSerializer clipboardSerializer, ProxySyncEngine syncEngine,
+                            TransferConfig transferConfig, ActionBarProgress actionBarProgress) {
         this.plugin = plugin;
         this.clipboardManager = clipboardManager;
         this.clipboardSerializer = clipboardSerializer;
         this.syncEngine = syncEngine;
         this.transferConfig = transferConfig;
+        this.actionBarProgress = actionBarProgress;
         this.logger = plugin.getLogger();
+        this.workers = new BoundedWorkers(plugin, 2);
     }
 
     public void start(long initialDelayTicks, long periodTicks) {
@@ -60,6 +65,7 @@ public class ClipboardWatcher {
         watcherTask = null;
         SchedulerUtil.cancelTask(activeTask);
         scanPending.set(false);
+        workers.clear();
     }
 
     public void run() {
@@ -102,11 +108,9 @@ public class ClipboardWatcher {
 
         try {
             Clipboard clipboard = clipboardSerializer.getPlayerClipboard(player);
-            if (clipboard == null) {
-                clipboardManager.forceSetState(playerId, SyncState.IDLE);
-                return;
-            }
-            if (clipboardManager.isSerializedClipboard(playerId, clipboard)) {
+            if (clipboard == null
+                    || clipboardManager.isSerializedClipboard(playerId, clipboard)
+                    || clipboardManager.isUploadSuspended(playerId, clipboard)) {
                 clipboardManager.forceSetState(playerId, SyncState.IDLE);
                 return;
             }
@@ -133,22 +137,9 @@ public class ClipboardWatcher {
             resetCheck(playerId, playerToken);
             return;
         }
-        if (!serializationSlots.tryAcquire()) {
+        if (!workers.submit(() -> serializeClipboard(
+                player, playerId, playerToken, playerName, expectedClipboard))) {
             resetCheck(playerId, playerToken);
-            return;
-        }
-
-        try {
-            if (SchedulerUtil.runAsync(plugin,
-                    () -> serializeClipboard(
-                            player, playerId, playerToken, playerName, expectedClipboard)) == null) {
-                serializationSlots.release();
-                resetCheck(playerId, playerToken);
-            }
-        } catch (RuntimeException e) {
-            serializationSlots.release();
-            resetCheck(playerId, playerToken);
-            throw e;
         }
     }
 
@@ -168,8 +159,6 @@ public class ClipboardWatcher {
             scheduleEntityContinuation(player, playerId, playerToken,
                     () -> handleSerializationFailure(
                             player, playerId, playerToken, playerName, clipboard, e));
-        } finally {
-            serializationSlots.release();
         }
     }
 
@@ -203,9 +192,11 @@ public class ClipboardWatcher {
                                             Exception exception) {
         boolean clipboardWasReplaced = clipboardSerializer.getPlayerClipboard(player)
                 != expectedClipboard;
-        if (!clipboardWasReplaced && clipboardManager.isCurrentPlayerToken(playerId, playerToken)) {
-            logger.warning("Clipboard detection error for " + playerName + ": "
+        if (!clipboardWasReplaced && clipboardManager.isCurrentPlayerToken(playerId, playerToken)
+                && clipboardManager.recordFailure(playerId, expectedClipboard).isFirst()) {
+            logger.warning("Clipboard of " + playerName + " cannot be synchronized: "
                     + exception.getMessage());
+            actionBarProgress.begin(player, Operation.UPLOAD).fail();
         }
         resetCheck(playerId, playerToken);
     }
