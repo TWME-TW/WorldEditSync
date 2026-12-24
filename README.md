@@ -159,7 +159,7 @@ Do not place the SQLite file on NFS or another network filesystem. Use Redis, My
 
 ## S3 Setup
 
-Use this setup with MinIO, AWS S3, or another compatible service. The credentials need access to read and write objects in the bucket. If the bucket does not exist, the credentials must also allow WorldEditSync to create it.
+Use this setup with MinIO, AWS S3, or another compatible service. The credentials need access to read and write objects in the bucket. If the bucket does not exist, the credentials must also allow WorldEditSync to create it. On AWS, create the bucket yourself if it belongs in `us-east-1`.
 
 On every backend server, set:
 
