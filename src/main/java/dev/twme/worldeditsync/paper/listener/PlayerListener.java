@@ -17,7 +17,7 @@ public class PlayerListener implements Listener {
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        syncEngine.onPlayerJoinServer(event.getPlayer());
+        syncEngine.onPlayerJoin(event.getPlayer());
     }
 
     @EventHandler

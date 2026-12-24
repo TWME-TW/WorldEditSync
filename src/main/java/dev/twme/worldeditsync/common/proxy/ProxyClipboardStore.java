@@ -1,9 +1,12 @@
-package dev.twme.worldeditsync.common.storage;
+package dev.twme.worldeditsync.common.proxy;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import dev.twme.worldeditsync.common.Constants;
 import dev.twme.worldeditsync.common.model.ClipboardPayload;
@@ -13,13 +16,14 @@ import dev.twme.worldeditsync.common.protocol.TransferSession;
  * Memory-bounded clipboard and upload storage shared by proxy implementations.
  * Declared upload sizes are reserved before any large receive buffer is allocated.
  */
-public class ProxyClipboardStore {
+final class ProxyClipboardStore {
 
     private final Map<UUID, ClipboardPayload> clipboards = new HashMap<>();
     private final Map<String, TransferSession> uploadSessions = new HashMap<>();
     private final Map<String, UUID> sessionOwners = new HashMap<>();
     private final Map<UUID, String> ownerSessions = new HashMap<>();
     private final long maxMemoryBytes;
+    private final LongSupplier clock;
 
     private long storedBytes;
     private long reservedUploadBytes;
@@ -29,24 +33,15 @@ public class ProxyClipboardStore {
     }
 
     public ProxyClipboardStore(long maxMemoryBytes) {
+        this(maxMemoryBytes, System::currentTimeMillis);
+    }
+
+    ProxyClipboardStore(long maxMemoryBytes, LongSupplier clock) {
         if (maxMemoryBytes <= 0L) {
             throw new IllegalArgumentException("maxMemoryBytes must be positive");
         }
         this.maxMemoryBytes = maxMemoryBytes;
-    }
-
-    public synchronized boolean storeClipboard(UUID playerId, byte[] data, String hash) {
-        if (playerId == null || data == null || data.length == 0 || hash == null) {
-            return false;
-        }
-        ClipboardPayload previous = clipboards.get(playerId);
-        long previousBytes = previous == null ? 0L : previous.getData().length;
-        if (!makeRoom(data.length - previousBytes, playerId)) {
-            return false;
-        }
-        clipboards.put(playerId, new ClipboardPayload(data, hash));
-        storedBytes += data.length - previousBytes;
-        return true;
+        this.clock = clock;
     }
 
     /** Commits only if this is still the player's current, complete upload. */
@@ -61,7 +56,8 @@ public class ProxyClipboardStore {
 
         byte[] data = expectedSession.assemble();
         ClipboardPayload previous = clipboards.put(playerId,
-                new ClipboardPayload(data, expectedSession.getExpectedHash()));
+                new ClipboardPayload(
+                        data, expectedSession.getExpectedHash(), clock.getAsLong()));
         if (previous != null) {
             storedBytes -= previous.getData().length;
         }
@@ -72,10 +68,6 @@ public class ProxyClipboardStore {
 
     public synchronized ClipboardPayload getClipboard(UUID playerId) {
         return clipboards.get(playerId);
-    }
-
-    public synchronized boolean hasClipboard(UUID playerId) {
-        return clipboards.containsKey(playerId);
     }
 
     public synchronized boolean addUploadSession(String sessionId, UUID playerId,
@@ -90,7 +82,7 @@ public class ProxyClipboardStore {
                 ? null : uploadSessions.get(previousSessionId);
         long previousReservation = previousSession == null ? 0L : previousSession.getTotalBytes();
         long additionalReservation = (long) session.getTotalBytes() - previousReservation;
-        if (!makeRoom(additionalReservation, null)) {
+        if (!makeRoom(additionalReservation)) {
             return false;
         }
         if (previousSessionId != null) {
@@ -127,36 +119,23 @@ public class ProxyClipboardStore {
         return true;
     }
 
-    public synchronized boolean removeUploadSession(String sessionId, UUID expectedOwner,
-                                                     TransferSession expectedSession) {
-        if (uploadSessions.get(sessionId) != expectedSession) {
-            return false;
-        }
-        return removeUploadSession(sessionId, expectedOwner);
-    }
-
     public synchronized boolean hasActiveUpload(UUID playerId) {
         return ownerSessions.containsKey(playerId);
     }
 
-    public synchronized TransferSession getUploadSessionForOwner(UUID playerId) {
+    /**
+     * Commits the player's upload if every chunk has arrived and discards it otherwise.
+     *
+     * @return true if an incomplete upload was discarded
+     */
+    public synchronized boolean settleUploadForOwner(UUID playerId) {
         String sessionId = ownerSessions.get(playerId);
-        return sessionId == null ? null : uploadSessions.get(sessionId);
-    }
-
-    public synchronized void removeUploadSessionForOwner(UUID playerId) {
-        String sessionId = ownerSessions.get(playerId);
-        if (sessionId != null) {
-            removeUploadSession(sessionId);
+        if (sessionId == null
+                || completeUploadSession(sessionId, playerId, uploadSessions.get(sessionId))) {
+            return false;
         }
-    }
-
-    public synchronized void removeIncompleteUploadSessionForOwner(UUID playerId) {
-        String sessionId = ownerSessions.get(playerId);
-        TransferSession session = sessionId == null ? null : uploadSessions.get(sessionId);
-        if (session != null && !session.isComplete()) {
-            removeUploadSession(sessionId);
-        }
+        removeUploadSession(sessionId);
+        return true;
     }
 
     public synchronized void cleanupExpiredSessions(long timeoutMs) {
@@ -168,15 +147,21 @@ public class ProxyClipboardStore {
         }
     }
 
-    public synchronized void cleanupExpiredClipboards(long ttlMinutes) {
-        if (ttlMinutes <= 0L) {
-            return;
+    /** Restarts the expiry period of a player's clipboard. */
+    public synchronized void touchClipboard(UUID playerId) {
+        ClipboardPayload payload = clipboards.get(playerId);
+        if (payload != null) {
+            payload.touch();
         }
-        for (UUID playerId : clipboards.entrySet().stream()
-                .filter(entry -> entry.getValue().isExpired(ttlMinutes))
-                .map(Map.Entry::getKey)
-                .toList()) {
-            removeClipboard(playerId);
+    }
+
+    public synchronized void cleanupExpiredClipboards(long ttlMinutes, Predicate<UUID> online) {
+        for (UUID playerId : List.copyOf(clipboards.keySet())) {
+            if (online.test(playerId)) {
+                touchClipboard(playerId);
+            } else if (clipboards.get(playerId).isExpired(ttlMinutes)) {
+                removeClipboard(playerId);
+            }
         }
     }
 
@@ -204,24 +189,23 @@ public class ProxyClipboardStore {
         reservedUploadBytes = 0L;
     }
 
-    private boolean makeRoom(long additionalBytes, UUID protectedPlayer) {
-        if (additionalBytes <= 0L) {
-            return true;
+    /** Evicts the longest unused clipboards, but only when that can actually free enough memory. */
+    private boolean makeRoom(long additionalBytes) {
+        if (reservedUploadBytes + additionalBytes > maxMemoryBytes) {
+            return false;
         }
-        if (additionalBytes > maxMemoryBytes
-                || getUsedMemoryBytes() > maxMemoryBytes - additionalBytes) {
+        if (getUsedMemoryBytes() + additionalBytes > maxMemoryBytes) {
             for (UUID playerId : clipboards.entrySet().stream()
-                    .filter(entry -> !entry.getKey().equals(protectedPlayer))
                     .sorted(Comparator.comparingLong(entry -> entry.getValue().getTimestamp()))
                     .map(Map.Entry::getKey)
                     .toList()) {
                 removeClipboard(playerId);
-                if (getUsedMemoryBytes() <= maxMemoryBytes - additionalBytes) {
-                    return true;
+                if (getUsedMemoryBytes() + additionalBytes <= maxMemoryBytes) {
+                    break;
                 }
             }
         }
-        return getUsedMemoryBytes() <= maxMemoryBytes - additionalBytes;
+        return true;
     }
 
     private void removeClipboard(UUID playerId) {

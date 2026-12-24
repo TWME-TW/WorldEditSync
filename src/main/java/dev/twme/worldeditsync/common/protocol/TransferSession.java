@@ -15,7 +15,6 @@ public class TransferSession {
     private final int totalBytes;
     private final int chunkSize;
     private final String expectedHash;
-    private final long createdAt;
     private volatile long lastActivityAt;
     private final boolean[] received;
     private byte[] data;
@@ -49,26 +48,24 @@ public class TransferSession {
         this.totalBytes = totalBytes;
         this.chunkSize = chunkSize;
         this.expectedHash = expectedHash;
-        this.createdAt = System.currentTimeMillis();
-        this.lastActivityAt = createdAt;
+        this.lastActivityAt = System.currentTimeMillis();
         this.received = new boolean[totalChunks];
+    }
+
+    public static int chunkCount(int totalBytes, int chunkSize) {
+        return Math.toIntExact(((long) totalBytes + chunkSize - 1L) / chunkSize);
     }
 
     public static boolean isValidLayout(int totalBytes, int totalChunks, int chunkSize) {
         if (totalBytes <= 0 || totalChunks <= 0 || chunkSize <= 0) {
             return false;
         }
-        long expectedChunks = ((long) totalBytes + chunkSize - 1L) / chunkSize;
         return totalChunks <= Constants.MAX_TRANSFER_CHUNKS
-                && totalChunks == expectedChunks;
+                && totalChunks == chunkCount(totalBytes, chunkSize);
     }
 
     public String getSessionId() {
         return sessionId;
-    }
-
-    public int getTotalChunks() {
-        return totalChunks;
     }
 
     public int getTotalBytes() {
@@ -77,10 +74,6 @@ public class TransferSession {
 
     public String getExpectedHash() {
         return expectedHash;
-    }
-
-    public long getCreatedAt() {
-        return createdAt;
     }
 
     public synchronized boolean addChunk(int index, byte[] chunk) {
@@ -112,10 +105,6 @@ public class TransferSession {
         return true;
     }
 
-    public synchronized int getReceivedChunks() {
-        return receivedChunks;
-    }
-
     public synchronized int getReceivedBytes() {
         return receivedBytes;
     }
@@ -131,11 +120,6 @@ public class TransferSession {
     public boolean isExpired(long timeoutMs) {
         long now = System.currentTimeMillis();
         return now < lastActivityAt || now - lastActivityAt >= timeoutMs;
-    }
-
-    public synchronized double getProgress() {
-        if (totalChunks == 0) return 1.0;
-        return (double) receivedChunks / totalChunks;
     }
 
     /**

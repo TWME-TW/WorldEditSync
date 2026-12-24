@@ -7,13 +7,7 @@ public class ClipboardPayload {
 
     private final byte[] data;
     private final String hash;
-    private final long timestamp;
-
-    public ClipboardPayload(byte[] data, String hash) {
-        this.data = data;
-        this.hash = hash;
-        this.timestamp = System.currentTimeMillis();
-    }
+    private volatile long timestamp;
 
     public ClipboardPayload(byte[] data, String hash, long timestamp) {
         this.data = data;
@@ -29,8 +23,13 @@ public class ClipboardPayload {
         return hash;
     }
 
+    /** When the clipboard was stored or its player was last seen online. */
     public long getTimestamp() {
         return timestamp;
+    }
+
+    public void touch() {
+        timestamp = System.currentTimeMillis();
     }
 
     public boolean isExpired(long ttlMinutes) {

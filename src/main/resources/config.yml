@@ -32,7 +32,8 @@ s3:
   bucket: "worldeditsync"
   # Region (optional, can leave empty for MinIO)
   region: ""
-  # How often to check S3 for clipboard updates (in ticks, 20 ticks = 1 second)
+  # How often to look for new clipboards (in ticks, 20 ticks = 1 second). S3 itself is
+  # contacted for new copies, during a player's first minute online, and then every 30 seconds.
   check-interval: 40
 
 # Shared database settings (only used when sync-mode is "database")
@@ -60,6 +61,8 @@ database:
   key-prefix: "worldeditsync"
   pool-size: 4
   connection-timeout-ms: 10000
+  # How often to look for new clipboards (in ticks, 20 ticks = 1 second). The database itself is
+  # contacted for new copies, during a player's first minute online, and then every 30 seconds.
   check-interval: 40
   # Expire database clipboards after this many minutes. SQL rows are removed when
   # next inspected; Redis applies a native key TTL. 0 keeps them forever.
@@ -83,8 +86,5 @@ transfer:
   watcher-interval-ticks: 60
   # Clipboard watcher initial delay in ticks
   watcher-initial-delay-ticks: 40
-  # How long to keep offline player clipboard data on proxy (in minutes, 0 = forever)
-  clipboard-ttl-minutes: 60
-  # Maximum total bytes retained for in-progress transfers, and by a
-  # BungeeCord/Velocity proxy for stored clipboards. Oldest proxy data is evicted first.
+  # Maximum total bytes retained for transfers in progress (proxy mode)
   memory-limit-bytes: 268435456

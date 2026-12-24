@@ -63,7 +63,10 @@ public class S3StorageManager {
                 } catch (Exception creationError) {
                     // Multiple Paper servers can race to create the shared bucket.
                     if (!client.bucketExists(BucketExistsArgs.builder().bucket(bucket).build())) {
-                        throw creationError;
+                        // AWS always refuses this in us-east-1, because the client names the region.
+                        throw new IOException("bucket '" + bucket + "' does not exist and could not be "
+                                + "created automatically, please create it yourself ("
+                                + creationError.getMessage() + ")", creationError);
                     }
                 }
             }

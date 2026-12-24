@@ -1,28 +1,25 @@
 package dev.twme.worldeditsync.bungeecord;
 
+import java.io.IOException;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 
-import dev.twme.worldeditsync.bungeecord.config.BungeeConfig;
-import dev.twme.worldeditsync.bungeecord.handler.MessageHandler;
-import dev.twme.worldeditsync.bungeecord.storage.ClipboardStore;
 import dev.twme.worldeditsync.common.Constants;
-import dev.twme.worldeditsync.common.crypto.MessageCipher;
-import dev.twme.worldeditsync.common.protocol.PluginMessageCodec;
-import net.md_5.bungee.api.connection.Server;
+import dev.twme.worldeditsync.common.proxy.ProxyConfig;
+import dev.twme.worldeditsync.common.proxy.ProxyMessageHandler;
+import dev.twme.worldeditsync.common.proxy.ProxyPlatform;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
-import net.md_5.bungee.api.event.PluginMessageEvent;
+import net.md_5.bungee.api.connection.Server;
 import net.md_5.bungee.api.event.PlayerDisconnectEvent;
+import net.md_5.bungee.api.event.PluginMessageEvent;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.api.plugin.Plugin;
-import net.md_5.bungee.api.scheduler.ScheduledTask;
 import net.md_5.bungee.event.EventHandler;
 
-public class WorldEditSyncBungee extends Plugin implements Listener {
+public class WorldEditSyncBungee extends Plugin implements Listener, ProxyPlatform<ProxiedPlayer, Server> {
 
-    private ClipboardStore store;
-    private MessageHandler messageHandler;
-    private BungeeConfig config;
-    private ScheduledTask cleanupTask;
+    private ProxyMessageHandler<ProxiedPlayer, Server> messageHandler;
 
     @Override
     public void onEnable() {
@@ -31,49 +28,31 @@ public class WorldEditSyncBungee extends Plugin implements Listener {
         getProxy().registerChannel(Constants.CHANNEL);
         getProxy().getPluginManager().registerListener(this, this);
 
-        config = new BungeeConfig();
-        config.load(this);
+        ProxyConfig config;
+        try {
+            config = ProxyConfig.load(getDataFolder().toPath());
+        } catch (IOException e) {
+            getLogger().log(Level.SEVERE,
+                    "Failed to load the configuration. WorldEditSync proxy support will not start.", e);
+            return;
+        }
         if (config.getToken().isBlank()) {
             getLogger().severe("A non-empty token is required for secure plugin messaging. "
                     + "WorldEditSync proxy support will not start.");
             return;
         }
 
-        store = new ClipboardStore(config.getMemoryLimitBytes());
-
-        MessageCipher cipher = new MessageCipher(config.getToken());
-        if (cipher.isEnabled()) {
-            getLogger().info("Encryption enabled (AES-256-GCM).");
-        } else {
-            getLogger().warning("Encryption disabled! Set 'token' in config.yml for secure transfers.");
-        }
-
-        PluginMessageCodec pluginMessageCodec = PluginMessageCodec.forProxy(config.getToken());
-        messageHandler = new MessageHandler(this, store, config.getChunkSize(),
-                config.getMaxClipboardSize(), config.getChunkSendDelayMs(),
-                config.getSessionTimeoutMs(), pluginMessageCodec);
-
-        // Schedule cleanup tasks
-        cleanupTask = getProxy().getScheduler().schedule(this, () -> {
-            store.cleanupExpiredSessions(config.getSessionTimeoutMs());
-            store.cleanupExpiredClipboards(config.getClipboardTtlMinutes());
-        }, 2, 2, TimeUnit.MINUTES);
-
+        messageHandler = new ProxyMessageHandler<>(this, config);
+        getProxy().getScheduler().schedule(this, messageHandler::cleanup, 2, 2, TimeUnit.MINUTES);
         getLogger().info("WorldEditSync BungeeCord proxy enabled.");
     }
 
     @Override
     public void onDisable() {
         getProxy().unregisterChannel(Constants.CHANNEL);
-        if (cleanupTask != null) {
-            cleanupTask.cancel();
-            cleanupTask = null;
-        }
+        getProxy().getScheduler().cancel(this);
         if (messageHandler != null) {
             messageHandler.shutdown();
-        }
-        if (store != null) {
-            store.shutdown();
         }
         getLogger().info("WorldEditSync BungeeCord proxy disabled.");
     }
@@ -85,11 +64,10 @@ public class WorldEditSyncBungee extends Plugin implements Listener {
         // never forward a modified client's message to Paper.
         event.setCancelled(true);
 
+        if (messageHandler == null) return;
         if (!(event.getSender() instanceof Server backend)) return;
-
         if (!(event.getReceiver() instanceof ProxiedPlayer player)) return;
         if (player.getServer() != backend) return;
-        if (messageHandler == null) return;
 
         messageHandler.handleMessage(player, event.getData());
     }
@@ -99,5 +77,55 @@ public class WorldEditSyncBungee extends Plugin implements Listener {
         if (messageHandler != null) {
             messageHandler.removePlayer(event.getPlayer().getUniqueId());
         }
+    }
+
+    @Override
+    public UUID playerId(ProxiedPlayer player) {
+        return player.getUniqueId();
+    }
+
+    @Override
+    public String playerName(ProxiedPlayer player) {
+        return player.getName();
+    }
+
+    @Override
+    public boolean isConnected(ProxiedPlayer player) {
+        return player.isConnected();
+    }
+
+    @Override
+    public boolean isOnline(UUID playerId) {
+        return getProxy().getPlayer(playerId) != null;
+    }
+
+    @Override
+    public Server currentServer(ProxiedPlayer player) {
+        return player.getServer();
+    }
+
+    @Override
+    public void sendPluginMessage(Server backend, byte[] message) {
+        backend.sendData(Constants.CHANNEL, message);
+    }
+
+    @Override
+    public void schedule(Runnable task, long delayMs) {
+        getProxy().getScheduler().schedule(this, task, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public void debug(String message) {
+        getLogger().fine(message);
+    }
+
+    @Override
+    public void warn(String message) {
+        getLogger().warning(message);
+    }
+
+    @Override
+    public void error(String message) {
+        getLogger().severe(message);
     }
 }

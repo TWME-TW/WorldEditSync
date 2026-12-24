@@ -6,12 +6,17 @@ import java.util.function.LongSupplier;
 
 import dev.twme.worldeditsync.common.Constants;
 
-/** Bounds protocol work before messages are decrypted or parsed. */
+/**
+ * Bounds the work caused by unauthenticated messages before they are decrypted or parsed.
+ *
+ * <p>Authenticated messages are deliberately not rate-limited: only holders of the shared token
+ * can create them, their memory use is bounded by the transfer budget, and a server that catches
+ * up after a lag spike legitimately receives several seconds of chunks at once.</p>
+ */
 public final class InboundMessageLimiter {
 
     private static final long WINDOW_MS = 1_000L;
 
-    private final ConcurrentHashMap<UUID, Window> windows = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> blockedPlayers = new ConcurrentHashMap<>();
     private final Window invalidMessages = new Window();
     private final LongSupplier clock;
@@ -40,10 +45,7 @@ public final class InboundMessageLimiter {
             }
             blockedPlayers.remove(playerId, blockedUntil);
         }
-        return windows.computeIfAbsent(playerId, ignored -> new Window())
-                .tryAcquire(bytes, now,
-                        Constants.MAX_INBOUND_MESSAGES_PER_SECOND,
-                        Constants.MAX_INBOUND_BYTES_PER_SECOND);
+        return true;
     }
 
     /**
@@ -57,20 +59,17 @@ public final class InboundMessageLimiter {
         long now = clock.getAsLong();
         blockedPlayers.put(playerId, saturatingAdd(
                 now, Constants.INVALID_MESSAGE_PLAYER_COOLDOWN_MS));
-        if (!invalidMessages.tryAcquire(0, now,
-                Constants.MAX_INVALID_MESSAGES_PER_SECOND, Integer.MAX_VALUE)) {
+        if (!invalidMessages.tryAcquire(now)) {
             globallyBlockedUntil = saturatingAdd(
                     now, Constants.INVALID_MESSAGE_GLOBAL_COOLDOWN_MS);
         }
     }
 
     public void remove(UUID playerId) {
-        windows.remove(playerId);
         blockedPlayers.remove(playerId);
     }
 
     public void clear() {
-        windows.clear();
         blockedPlayers.clear();
         invalidMessages.reset();
         globallyBlockedUntil = 0L;
@@ -83,28 +82,18 @@ public final class InboundMessageLimiter {
     private static final class Window {
         private long startedAt = Long.MIN_VALUE;
         private int messages;
-        private int bytes;
 
-        private synchronized boolean tryAcquire(int messageBytes, long now,
-                                                int maxMessages, int maxBytes) {
-            if (startedAt == Long.MIN_VALUE || now < startedAt
-                    || now - startedAt >= WINDOW_MS) {
+        private synchronized boolean tryAcquire(long now) {
+            if (startedAt == Long.MIN_VALUE || now < startedAt || now - startedAt >= WINDOW_MS) {
                 startedAt = now;
                 messages = 0;
-                bytes = 0;
             }
-            if (messages >= maxMessages || bytes > maxBytes - messageBytes) {
-                return false;
-            }
-            messages++;
-            bytes += messageBytes;
-            return true;
+            return ++messages <= Constants.MAX_INVALID_MESSAGES_PER_SECOND;
         }
 
         private synchronized void reset() {
             startedAt = Long.MIN_VALUE;
             messages = 0;
-            bytes = 0;
         }
     }
 }

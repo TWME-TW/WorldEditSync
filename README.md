@@ -89,6 +89,8 @@ token: "replace-with-the-same-random-token"
 
 Leave the `transfer` settings at their defaults. If you change them later, copy the same values to every backend server and the proxy.
 
+The proxy keeps a clipboard for as long as its player is online and for `clipboard-ttl-minutes` (60 by default) after the player leaves the network. Restarting the proxy clears all stored clipboards.
+
 ## Database Setup
 
 Database mode only needs WorldEditSync on the backend servers. Do not install it on the proxy for this mode.
@@ -157,7 +159,7 @@ Do not place the SQLite file on NFS or another network filesystem. Use Redis, My
 
 ## S3 Setup
 
-Use this setup with MinIO, AWS S3, or another compatible service. The credentials need access to read and write objects in the bucket. If the bucket does not exist, the credentials must also allow WorldEditSync to create it.
+Use this setup with MinIO, AWS S3, or another compatible service. The credentials need access to read and write objects in the bucket. If the bucket does not exist, the credentials must also allow WorldEditSync to create it. On AWS, create the bucket yourself if it belongs in `us-east-1`.
 
 On every backend server, set:
 
@@ -199,9 +201,12 @@ Action Bar status is enabled by default. Proxy transfers show measured percentag
 | --- | --- |
 | WorldEditSync disables itself in Proxy mode | Set a non-empty token on every backend server and the proxy, then restart them. |
 | A clipboard never appears on the other server | Confirm both servers use the same mode, token, WorldEditSync version, and player UUID. Wait a few seconds after `//copy`. |
-| The console reports decryption or token errors | Copy the exact same token to every participating server. Old stored clipboards created with another token cannot be opened. |
+| The console reports decryption or token errors | Copy the exact same token to every participating server. Old stored clipboards created with another token cannot be opened and are replaced by the next copy. |
 | Database mode keeps retrying | Check the host, port, credentials, firewall, and database permissions from every backend server. |
 | S3 mode keeps retrying | Check the endpoint, bucket, credentials, region, and bucket permissions. |
+| "Clipboard sync failed" appears right after copying | The console names the reason once. Usually the selection is larger than `transfer.max-clipboard-blocks` or `transfer.max-clipboard-size`. |
+| The console says a stored clipboard cannot be read on this server | The clipboard was stored with another token, with higher `transfer` limits, or by a server version this server cannot load. Synchronization continues with the player's next copy. |
+| The console reports an invalid transfer layout, or that the transfer settings must match the proxy | Set the same `transfer.chunk-size` on the proxy and every backend server. |
 | No Action Bar status appears | Confirm `action-bar.enabled` is `true`. Very small transfers may finish before an intermediate percentage needs to be shown. |
 | Velocity or BungeeCord players get different UUIDs | Fix proxy player forwarding before using WorldEditSync. Existing clipboards are stored under the UUID seen by the backend server. |
 | A server cannot download libraries on first startup | Allow the server to reach Maven Central, then restart it. |
@@ -218,7 +223,7 @@ When asking for help, include the WorldEditSync version, server software and ver
 
 ## For Contributors
 
-Build the plugin with Java 21 and Maven:
+Build the plugin with Java 21 or newer and Maven:
 
 ```sh
 git clone https://github.com/TWME-TW/WorldEditSync.git
@@ -226,7 +231,16 @@ cd WorldEditSync
 mvn clean package
 ```
 
-The built JAR is written to `target/WorldEditSync-<version>.jar`.
+The built JAR is written to `target/WorldEditSync-<version>.jar`. The version and the libraries that servers download at runtime are defined only in `pom.xml`.
+
+| Package | Purpose |
+| --- | --- |
+| `common.protocol` | Message format, encryption, and chunked transfers between servers and proxies |
+| `common.proxy` | Everything a proxy does; `bungeecord` and `velocity` only adapt it to their platform |
+| `paper.sync` | Clipboard change detection (`SyncEngine`) with one engine each for proxy and storage modes |
+| `paper.storage` | Redis, SQL, and S3 backends |
+
+The storage tests can also run against real databases; see the `storage` job in `.github/workflows/maven.yml` for the required properties.
 
 ## Support and License
 
