@@ -17,145 +17,101 @@ public final class ProtocolCodec {
     // ── Encoding ────────────────────────────────────────────────
 
     public static byte[] encodeUploadBegin(String sessionId, int totalBytes, int totalChunks, String hash) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.UPLOAD_BEGIN);
+        return encode(MessageType.UPLOAD_BEGIN, out -> {
             out.writeUTF(sessionId);
             out.writeInt(totalBytes);
             out.writeInt(totalChunks);
             out.writeUTF(hash);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode UPLOAD_BEGIN", e);
-        }
+        });
     }
 
     public static byte[] encodeUploadChunk(String sessionId, int chunkIndex, byte[] data) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.UPLOAD_CHUNK);
-            out.writeUTF(sessionId);
-            out.writeInt(chunkIndex);
-            out.writeInt(data.length);
-            out.write(data);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode UPLOAD_CHUNK", e);
-        }
+        return encodeChunk(MessageType.UPLOAD_CHUNK, sessionId, chunkIndex, data);
     }
 
     public static byte[] encodeUploadAck(String sessionId) {
-        return encodeSessionMessage(MessageType.UPLOAD_ACK, sessionId);
+        return encodeId(MessageType.UPLOAD_ACK, sessionId);
     }
 
     public static byte[] encodeUploadReady(String sessionId) {
-        return encodeSessionMessage(MessageType.UPLOAD_READY, sessionId);
-    }
-
-    private static byte[] encodeSessionMessage(MessageType type, String sessionId) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, type);
-            out.writeUTF(sessionId);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode " + type, e);
-        }
+        return encodeId(MessageType.UPLOAD_READY, sessionId);
     }
 
     public static byte[] encodeSyncRequest(String requestId) {
-        return encodeSessionMessage(MessageType.SYNC_REQUEST, requestId);
+        return encodeId(MessageType.SYNC_REQUEST, requestId);
     }
 
     public static byte[] encodeSyncHash(String requestId, String hash) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.SYNC_HASH);
+        return encode(MessageType.SYNC_HASH, out -> {
             out.writeUTF(requestId);
             out.writeUTF(hash);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode SYNC_HASH", e);
-        }
+        });
     }
 
     public static byte[] encodeSyncNoData(String requestId) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.SYNC_NO_DATA);
-            out.writeUTF(requestId);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode SYNC_NO_DATA", e);
-        }
+        return encodeId(MessageType.SYNC_NO_DATA, requestId);
     }
 
     public static byte[] encodeDownloadRequest(String requestId) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.DOWNLOAD_REQUEST);
-            out.writeUTF(requestId);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode DOWNLOAD_REQUEST", e);
-        }
+        return encodeId(MessageType.DOWNLOAD_REQUEST, requestId);
     }
 
     public static byte[] encodeDownloadBegin(String requestId, String sessionId,
                                              int totalBytes, int totalChunks, String hash) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.DOWNLOAD_BEGIN);
+        return encode(MessageType.DOWNLOAD_BEGIN, out -> {
             out.writeUTF(requestId);
             out.writeUTF(sessionId);
             out.writeInt(totalBytes);
             out.writeInt(totalChunks);
             out.writeUTF(hash);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode DOWNLOAD_BEGIN", e);
-        }
+        });
     }
 
     public static byte[] encodeDownloadChunk(String sessionId, int chunkIndex, byte[] data) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.DOWNLOAD_CHUNK);
+        return encodeChunk(MessageType.DOWNLOAD_CHUNK, sessionId, chunkIndex, data);
+    }
+
+    public static byte[] encodeDownloadAck(String sessionId) {
+        return encodeId(MessageType.DOWNLOAD_ACK, sessionId);
+    }
+
+    public static byte[] encodeCancel(String sessionId, String reason) {
+        String text = reason == null ? "unspecified" : reason;
+        return encode(MessageType.CANCEL, out -> {
+            out.writeUTF(sessionId);
+            out.writeUTF(text.length() <= Constants.MAX_CANCEL_REASON_LENGTH
+                    ? text : text.substring(0, Constants.MAX_CANCEL_REASON_LENGTH));
+        });
+    }
+
+    private static byte[] encodeId(MessageType type, String id) {
+        return encode(type, out -> out.writeUTF(id));
+    }
+
+    private static byte[] encodeChunk(MessageType type, String sessionId, int chunkIndex, byte[] data) {
+        return encode(type, out -> {
             out.writeUTF(sessionId);
             out.writeInt(chunkIndex);
             out.writeInt(data.length);
             out.write(data);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode DOWNLOAD_CHUNK", e);
-        }
+        });
     }
 
-    public static byte[] encodeDownloadAck(String sessionId) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.DOWNLOAD_ACK);
-            out.writeUTF(sessionId);
-            return bos.toByteArray();
+    private static byte[] encode(MessageType type, PayloadWriter payload) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            out.writeByte(Constants.PROTOCOL_VERSION);
+            out.writeByte(type.getId());
+            payload.write(out);
         } catch (IOException e) {
-            throw new RuntimeException("Failed to encode DOWNLOAD_ACK", e);
+            throw new UncheckedIOException("Failed to encode " + type, e);
         }
+        return bytes.toByteArray();
     }
 
-    public static byte[] encodeCancel(String sessionId, String reason) {
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             DataOutputStream out = new DataOutputStream(bos)) {
-            writeHeader(out, MessageType.CANCEL);
-            out.writeUTF(sessionId);
-            String safeReason = reason == null ? "unspecified" : reason;
-            if (safeReason.length() > Constants.MAX_CANCEL_REASON_LENGTH) {
-                safeReason = safeReason.substring(0, Constants.MAX_CANCEL_REASON_LENGTH);
-            }
-            out.writeUTF(safeReason);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to encode CANCEL", e);
-        }
+    @FunctionalInterface
+    private interface PayloadWriter {
+        void write(DataOutputStream out) throws IOException;
     }
 
     // ── Decoding ────────────────────────────────────────────────
@@ -192,13 +148,6 @@ public final class ProtocolCodec {
      */
     public static DataInputStream payloadStream(ParsedMessage msg) {
         return new DataInputStream(new ByteArrayInputStream(msg.payload()));
-    }
-
-    // ── Internal ────────────────────────────────────────────────
-
-    private static void writeHeader(DataOutputStream out, MessageType type) throws IOException {
-        out.writeByte(Constants.PROTOCOL_VERSION);
-        out.writeByte(type.getId());
     }
 
     // ── Parsed message record ───────────────────────────────────

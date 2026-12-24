@@ -60,6 +60,12 @@ public class TransferConfig {
         this.chunkSendDelayMs = Math.max(0L, Math.min(1_000L, chunkSendDelayMs));
     }
 
+    /** Chunks to send per 50 ms pump so the configured average delay is respected. */
+    public int getChunksPerPump() {
+        return (int) Math.max(1L, Math.min(
+                Constants.MAX_CHUNKS_PER_TICK, 50L / Math.max(1L, chunkSendDelayMs)));
+    }
+
     public int getWatcherIntervalTicks() {
         return watcherIntervalTicks;
     }

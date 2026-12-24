@@ -1,0 +1,8 @@
+{
+  "id": "worldeditsync",
+  "name": "WorldEditSync",
+  "version": "${project.version}",
+  "description": "Synchronize WorldEdit clipboards across servers",
+  "authors": ["TWME"],
+  "main": "dev.twme.worldeditsync.velocity.WorldEditSyncVelocity"
+}

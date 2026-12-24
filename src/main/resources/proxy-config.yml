@@ -1,0 +1,23 @@
+# WorldEditSync proxy configuration (BungeeCord and Velocity)
+#
+# Only needed when the backend servers use sync-mode "proxy".
+
+# REQUIRED. Must be exactly the same value as on every backend server.
+token: ""
+
+# Keep every value that also exists on the backend servers identical there.
+transfer:
+  # Size of each chunk in bytes (1024-30000; ~30KB is recommended)
+  chunk-size: 30000
+  # Transfer session timeout in milliseconds
+  session-timeout-ms: 30000
+  # Maximum clipboard size in bytes (default: 50MB)
+  max-clipboard-size: 52428800
+  # Delay between sending chunks in milliseconds
+  chunk-send-delay-ms: 5
+  # How long to keep a clipboard after its player leaves the network
+  # (in minutes, 0 = forever)
+  clipboard-ttl-minutes: 60
+  # Maximum total bytes for stored clipboards and uploads in progress.
+  # The clipboards of players who left first are evicted first.
+  memory-limit-bytes: 268435456
