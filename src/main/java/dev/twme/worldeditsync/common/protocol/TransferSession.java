@@ -68,10 +68,6 @@ public class TransferSession {
         return sessionId;
     }
 
-    public int getTotalChunks() {
-        return totalChunks;
-    }
-
     public int getTotalBytes() {
         return totalBytes;
     }
@@ -107,10 +103,6 @@ public class TransferSession {
         receivedBytes += chunk.length;
         lastActivityAt = System.currentTimeMillis();
         return true;
-    }
-
-    public synchronized int getReceivedChunks() {
-        return receivedChunks;
     }
 
     public synchronized int getReceivedBytes() {

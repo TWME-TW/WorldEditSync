@@ -2,6 +2,7 @@ package dev.twme.worldeditsync.common.proxy;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -86,7 +87,7 @@ public class ProxyMessageHandlerTest {
         send(ProtocolCodec.encodeSyncRequest(UUID.randomUUID().toString()));
 
         assertEquals(MessageType.SYNC_NO_DATA, platform.lastMessage().type());
-        assertNull(store.getUploadSessionForOwner(player));
+        assertFalse(store.hasActiveUpload(player));
     }
 
     @Test

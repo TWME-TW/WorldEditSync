@@ -119,21 +119,8 @@ final class ProxyClipboardStore {
         return true;
     }
 
-    public synchronized boolean removeUploadSession(String sessionId, UUID expectedOwner,
-                                                     TransferSession expectedSession) {
-        if (uploadSessions.get(sessionId) != expectedSession) {
-            return false;
-        }
-        return removeUploadSession(sessionId, expectedOwner);
-    }
-
     public synchronized boolean hasActiveUpload(UUID playerId) {
         return ownerSessions.containsKey(playerId);
-    }
-
-    public synchronized TransferSession getUploadSessionForOwner(UUID playerId) {
-        String sessionId = ownerSessions.get(playerId);
-        return sessionId == null ? null : uploadSessions.get(sessionId);
     }
 
     /**
